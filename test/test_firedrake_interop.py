@@ -140,9 +140,9 @@ def check_consistency(fdrake_fspace, discr, group_nr=0):
     # get the firedrake vertices, in no particular order
     fdrake_vert_indices = cfspace.cell_node_list[:, fdrake_unit_vert_indices]
     fdrake_vert_indices = np.unique(fdrake_vert_indices)
-    fdrake_verts = fdrake_mesh.coordinates.dat.data[fdrake_vert_indices, ...]
-    if fdrake_mesh.geometric_dimension == 1:
-        fdrake_verts = fdrake_verts[:, np.newaxis]
+    fdrake_verts = fdrake_mesh.coordinates.dat.as_array(
+        "ro", block_shape=(fdrake_mesh.geometric_dimension,)
+    )[fdrake_vert_indices]
 
     meshmode_verts = discr.mesh.vertices
 
@@ -268,9 +268,9 @@ def test_from_boundary_consistency(actx_factory: ArrayContextFactory,
         cfspace.cell_node_list[cells_near_bdy,
                                fdrake_unit_vert_indices[:, np.newaxis]]
     fdrake_vert_indices = np.unique(fdrake_vert_indices)
-    fdrake_verts = fdrake_mesh.coordinates.dat.data[fdrake_vert_indices, ...]
-    if fdrake_mesh.geometric_dimension == 1:
-        fdrake_verts = fdrake_verts[:, np.newaxis]
+    fdrake_verts = fdrake_mesh.coordinates.dat.as_array(
+        "ro", block_shape=(fdrake_mesh.geometric_dimension,)
+    )[fdrake_vert_indices]
     # Get meshmode vertices (shaped like (dim, nverts))
     meshmode_verts = discr.mesh.vertices
 
@@ -356,10 +356,13 @@ def test_bdy_tags(mesh_name, bdy_ids, coord_indices, coord_values,
     # Verify that the number of meshes tagged with a boundary tag
     # is the same in meshmode and firedrake for each tag in *bdy_ids*
     from meshmode.interop.firedrake.mesh import _get_facet_markers
-    fdrake_bdy_ids, fdrake_counts = \
-        np.unique(_get_facet_markers(
-            square_or_cube_mesh.topology.topology_dm,
-            square_or_cube_mesh.exterior_facets.facets), return_counts=True)
+    dm = square_or_cube_mesh.topology_dm
+    facets = dm.getStratumIS("exterior_facets", 1).indices
+    f_start, f_end = dm.getHeightStratum(1)
+    facets = facets[(f_start <= facets) & (facets < f_end)]
+    markers = _get_facet_markers(dm, facets)
+    assert markers is not None
+    fdrake_bdy_ids, fdrake_counts = np.unique(markers, return_counts=True)
     assert set(fdrake_bdy_ids) == set(bdy_ids)
     for bdy_id, fdrake_count in zip(fdrake_bdy_ids, fdrake_counts, strict=True):
         assert fdrake_count == bdy_id_to_mm_count[bdy_id]
@@ -724,6 +727,137 @@ def test_to_fd_idempotency(actx_factory: ArrayContextFactory, mm_mesh, fspace_de
                                atol=CLOSE_ATOL)
 
 # }}}
+
+
+@pytest.mark.parametrize("dim", [1, 2, 3])
+@pytest.mark.parametrize("subset", [False, True])
+def test_import_firedrake_facial_adjacency(dim, subset):
+    pytest.importorskip("firedrake")
+    from firedrake import UnitCubeMesh, UnitIntervalMesh, UnitSquareMesh
+
+    from meshmode.mesh import InteriorAdjacencyGroup
+
+    fd_mesh = {1: lambda: UnitIntervalMesh(1),
+               2: lambda: UnitSquareMesh(2, 2),
+               3: lambda: UnitCubeMesh(1, 1, 1)}[dim]()
+    cells_to_use = None
+    if subset:
+        # Exercise both cell removal and nontrivial reordering.
+        cells_to_use = np.arange(fd_mesh.num_cells())[::2][::-1]
+    mesh, _ = import_firedrake_mesh(fd_mesh, cells_to_use=cells_to_use)
+    group, = mesh.groups
+    assert group.vertex_indices is not None
+    face_vertices = group.face_vertex_indices()
+    for adjacency in mesh.facial_adjacency_groups[0]:
+        if not isinstance(adjacency, InteriorAdjacencyGroup):
+            continue
+        for element, face, neighbor, neighbor_face in zip(
+                adjacency.elements, adjacency.element_faces,
+                adjacency.neighbors, adjacency.neighbor_faces, strict=True):
+            np.testing.assert_array_equal(
+                np.sort(group.vertex_indices[element, face_vertices[face], ]),
+                np.sort(group.vertex_indices[neighbor, face_vertices[neighbor_face], ]))
+        directed_faces = set(zip(adjacency.elements, adjacency.element_faces,
+                                 adjacency.neighbors, adjacency.neighbor_faces,
+                                 strict=True))
+        assert all((n, nf, e, f) in directed_faces for e, f, n, nf in directed_faces)
+
+
+@pytest.mark.parametrize("unmarked", ["all", "one"])
+def test_import_firedrake_unmarked_boundary(unmarked):
+    pytest.importorskip("firedrake")
+    from firedrake import UnitSquareMesh
+    from firedrake.cython import dmcommon
+
+    from meshmode.interop.firedrake.mesh import _get_firedrake_boundary_tags
+    from meshmode.mesh import BoundaryAdjacencyGroup
+
+    fd_mesh = UnitSquareMesh(2, 2)
+    dm = fd_mesh.topology_dm
+    f_start, f_end = dm.getHeightStratum(1)
+    exterior = dm.getStratumIS("exterior_facets", 1).indices
+    exterior = exterior[(f_start <= exterior) & (exterior < f_end)]
+    if unmarked == "all":
+        dm.removeLabel(dmcommon.FACE_SETS_LABEL)
+    else:
+        facet = exterior[0]
+        marker = dm.getLabelValue(dmcommon.FACE_SETS_LABEL, facet)
+        dm.clearLabelValue(dmcommon.FACE_SETS_LABEL, facet, marker)
+        # Interior-only markers must not become valid boundary IDs.
+        interior = dm.getStratumIS("interior_facets", 1).indices
+        interior = interior[(f_start <= interior) & (interior < f_end)]
+        dm.setLabelValue(dmcommon.FACE_SETS_LABEL, interior[0], 999)
+    tags = _get_firedrake_boundary_tags(fd_mesh)
+    assert 999 not in tags
+    assert -1 not in tags
+    if unmarked == "all":
+        assert not tags
+    mesh, _ = import_firedrake_mesh(fd_mesh)
+    check_bc_coverage(mesh, [BTAG_ALL])
+    all_boundary, = [grp for grp in mesh.facial_adjacency_groups[0]
+                    if isinstance(grp, BoundaryAdjacencyGroup)
+                    and grp.boundary_tag == BTAG_ALL]
+    assert len(all_boundary.elements) == len(exterior)
+
+
+def test_import_firedrake_closed_surface():
+    pytest.importorskip("firedrake")
+    from firedrake import SpatialCoordinate, UnitIcosahedralSphereMesh
+
+    mesh = UnitIcosahedralSphereMesh()
+    mesh.init_cell_orientations(SpatialCoordinate(mesh))
+    original_orientations = mesh.cell_orientations().dat.data_ro.copy()
+    first, orient = import_firedrake_mesh(mesh)
+    second, repeated_orient = import_firedrake_mesh(mesh)
+    assert first.nelements == second.nelements == mesh.num_cells()
+    check_bc_coverage(first, [])
+    np.testing.assert_array_equal(orient, repeated_orient)
+    np.testing.assert_array_equal(
+        mesh.cell_orientations().dat.data_ro, original_orientations)
+
+
+@pytest.mark.parametrize("shape", [(), (1,), (2,), (2, 3)])
+@pytest.mark.parametrize("boundary", [1, (1, 3), "on_boundary"])
+def test_firedrake_subset_output(actx_factory: ArrayContextFactory, shape, boundary):
+    pytest.importorskip("firedrake")
+    from firedrake import (
+        Function,
+        FunctionSpace,
+        TensorFunctionSpace,
+        UnitSquareMesh,
+        VectorFunctionSpace,
+    )
+
+    actx = actx_factory()
+    mesh = UnitSquareMesh(4, 4)
+    if not shape:
+        space = FunctionSpace(mesh, "DG", 2)
+    elif len(shape) == 1:
+        space = VectorFunctionSpace(mesh, "DG", 2, dim=shape[0])
+    else:
+        space = TensorFunctionSpace(mesh, "DG", 2, shape=shape)
+    function = Function(space)
+    data = function.dat.as_array("rw", block_shape=shape)
+    data[...] = np.arange(data.size).reshape(data.shape)
+    expected = function.dat.as_array("ro", block_shape=shape).copy()
+    connection = build_connection_from_firedrake(
+        actx, space, restrict_to_boundary=boundary)
+    field = connection.from_firedrake(function, actx=actx)
+    selected = np.unique(connection.mm2fd_node_mapping)
+    unselected = np.setdiff1d(np.arange(expected.shape[0]), selected)
+    assert unselected.size
+
+    out = Function(space)
+    out.dat.data_rw[...] = -123.0
+    assert connection.from_meshmode(field, out=out) is out
+    actual = out.dat.as_array("ro", block_shape=shape)
+    np.testing.assert_allclose(actual[selected], expected[selected], atol=CLOSE_ATOL)
+    np.testing.assert_array_equal(actual[unselected], -123.0)
+
+    new_out = connection.from_meshmode(field)
+    actual = new_out.dat.as_array("ro", block_shape=shape)
+    np.testing.assert_allclose(actual[selected], expected[selected], atol=CLOSE_ATOL)
+    np.testing.assert_array_equal(actual[unselected], 0.0)
 
 
 if __name__ == "__main__":

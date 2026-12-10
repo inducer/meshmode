@@ -41,6 +41,7 @@ from meshmode.discretization.poly_element import (
     default_simplex_group_factory,
 )
 from meshmode.interop.firedrake.mesh import (
+    _get_firedrake_boundary_tags,
     export_mesh_to_firedrake,
     import_firedrake_mesh,
 )
@@ -311,9 +312,9 @@ class FiredrakeConnection:
         if function.function_space().mesh() is not self._mesh_geometry:
             raise ValueError(f"'{function_name}.function_space().mesh()' must"
                              " be the same mesh used by this connection")
-        if dtype is not None and function.dat.data.dtype != dtype:
+        if dtype is not None and function.dat.dtype != dtype:
             raise ValueError(f"'{function_name}.dat.dtype' must be "
-                             f"{dtype}, not '{function.dat.data.dtype}'")
+                             f"{dtype}, not '{function.dat.dtype}'")
         if shape is not None and function.function_space().shape != shape:
             raise ValueError(f"'{function_name}.function_space().shape' must be"
                              f" {shape}, not '{function.function_space().shape}"
@@ -406,7 +407,7 @@ class FiredrakeConnection:
             defined on :attr:`discr` (as described in
             the documentation for :class:`~meshmode.dof_array.DOFArray`).
             Also, each :class:`~meshmode.dof_array.DOFArray`'s *entry_dtype* must
-            match the *function.dat.data.dtype*, and be of shape
+            match the *function.dat.dtype*, and be of shape
             *(nelements, nunit_dofs)*.
 
             In case (3.), an array is created satisfying
@@ -425,12 +426,13 @@ class FiredrakeConnection:
         """
         self._validate_function(function, "function")
         # get function data and shape of values
-        function_data = function.dat.data
+        function_data = function.dat.data_ro
+        function_dtype = function.dat.dtype
         fspace_shape = function.function_space().shape
 
         # Handle :arg:`out`
         if out is not None:
-            self._validate_field(out, "out", fspace_shape, function_data.dtype)
+            self._validate_field(out, "out", fspace_shape, function_dtype)
             # If out is supplied, check type, shape, and dtype
             if actx not in (None, out.array_context):
                 raise ValueError("If 'out' is not *None*, 'actx' must be"
@@ -442,12 +444,12 @@ class FiredrakeConnection:
                 raise TypeError("If 'out' is *None*, 'actx' must be of type "
                                 f"ArrayContext, not '{type(actx)}'")
             if fspace_shape == ():
-                out = self.discr.empty(actx, dtype=function_data.dtype)
+                out = self.discr.empty(actx, dtype=function_dtype)
             else:
                 out = np.ndarray(fspace_shape, dtype=object)
                 for multi_index in np.ndindex(fspace_shape):
                     out[multi_index] = \
-                        self.discr.empty(actx, dtype=function_data.dtype)
+                        self.discr.empty(actx, dtype=function_dtype)
 
         def reorder_and_resample(dof_array, fd_data):
             # put the firedrake data in meshmode order and then resample,
@@ -539,38 +541,33 @@ class FiredrakeConnection:
                 shape = shape[0]
             # make a function filled with zeros
             out = Function(self.firedrake_fspace(shape))
-            out.dat.data[:] = 0.0
+            out.dat.data_rw[...] = 0.0
 
-        out_data = out.dat.data
-        # Handle firedrake dropping dimensions
-        if len(out.dat.data.shape) != 1 + len(fspace_shape):
-            shape = (out.dat.data.shape[0], *fspace_shape)
-            out_data = out_data.reshape(shape)
+        out_data = out.dat.as_array("rw", block_shape=fspace_shape)
 
-        def resample_and_reorder(fd_data, dof_array):
+        def resample_and_reorder(
+                dof_array: DOFArray, multi_index: tuple[int, ...] = (),
+        ) -> None:
             if __debug__:
                 from meshmode.dof_array import check_dofarray_against_discr
                 check_dofarray_against_discr(self.discr, dof_array)
 
             # pull data into numpy
-            dof_np = dof_array.array_context.to_numpy(dof_array[self.group_nr])
-            # resample the data and store in firedrake ordering
-            # store resampled data in firedrake ordering
-            fd_data[self.mm2fd_node_mapping] = \
+            actx = dof_array.array_context
+            assert actx is not None
+            dof_np = actx.to_numpy(dof_array[self.group_nr])
+            # Index the writable accessor directly: extracting a component of a
+            # PyOp3 ArrayReference may return a copy instead of a writable view.
+            index = (self.mm2fd_node_mapping, *multi_index)
+            out_data[index] = \
                 np.einsum("ij,kj->ik", dof_np, self._resampling_mat_mm2fd)
 
         # If scalar, just reorder and resample out
         if fspace_shape == ():
-            resample_and_reorder(out_data, mm_field)
+            resample_and_reorder(mm_field)
         else:
-            # otherwise, have to grab each dofarray and the corresponding
-            # data from *function_data*
             for multi_index in np.ndindex(fspace_shape):
-                # have to be careful to take view and not copy
-                index = (np.s_[:], *multi_index)
-                fd_data = out_data[index]
-                dof_array = mm_field[multi_index]
-                resample_and_reorder(fd_data, dof_array)
+                resample_and_reorder(mm_field[multi_index], multi_index)
 
         return out
 
@@ -605,7 +602,7 @@ def _get_cells_to_use(fdrake_mesh, bdy_id):
     # Reduce along each cell: Is a vertex of the cell in boundary nodes?
     cell_is_near_bdy = np.any(np.isin(cell_node_list, boundary_nodes), axis=1)
 
-    from pyop2.datatypes import IntType
+    from firedrake.utils import IntType
     return np.nonzero(cell_is_near_bdy)[0].astype(IntType)
 
 
@@ -685,7 +682,7 @@ def build_connection_from_firedrake(actx, fdrake_fspace, grp_factory=None,
 
     # validate restrict_to_boundary, if present
     if restrict_to_boundary is not None:
-        firedrake_bdy_ids = fdrake_fspace.mesh().exterior_facets.unique_markers
+        firedrake_bdy_ids = _get_firedrake_boundary_tags(fdrake_fspace.mesh())
         # Integer case, just make sure it is a valid bdy id
         if isinstance(restrict_to_boundary, int):
             if restrict_to_boundary not in firedrake_bdy_ids:
@@ -793,7 +790,7 @@ InterpolatoryQuadratureSimplexElementGroup`.
 
     # To get the meshmode to firedrake node association, we need to handle
     # local vertex reordering and cell reordering.
-    from pyop2.datatypes import IntType
+    from firedrake.utils import IntType
     mm2fd_node_mapping = np.ndarray((el_group.nelements, el_group.nunit_dofs),
                                     dtype=IntType)
     for perm, cells in perm2cells.items():
