@@ -64,7 +64,7 @@ jobs:
         name: Pytest Firedrake
         runs-on: ubuntu-latest
         container:
-            image: 'firedrakeproject/firedrake'
+            image: 'firedrakeproject/firedrake-vanilla-default:dev-main'
         steps:
         -   name: "Checkout"
             run: |
@@ -98,7 +98,7 @@ jobs:
         name: Examples Firedrake
         runs-on: ubuntu-latest
         container:
-            image: 'firedrakeproject/firedrake'
+            image: 'firedrakeproject/firedrake-vanilla-default:dev-main'
         steps:
         -   name: "Checkout"
             run: |
