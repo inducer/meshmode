@@ -24,6 +24,7 @@ THE SOFTWARE.
 """
 
 import logging
+from typing import TYPE_CHECKING, Literal
 from warnings import warn
 
 import numpy as np
@@ -45,6 +46,12 @@ from meshmode.mesh import (
     SimplexElementGroup,
     make_mesh,
 )
+
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
+
+    from firedrake.mesh import MeshTopology
 
 
 __doc__ = """
@@ -87,8 +94,8 @@ def _get_firedrake_nodal_info(fdrake_mesh_topology, cells_to_use=None):
         *fdrake_mesh_topology*
         as a tuple *(vertex_indices, nodal_adjacency)*.
 
-        Even if *cells_to_use* is not *None*, the vertex indices
-        are still the global firedrake vertex indices.
+        Even if *cells_to_use* is not *None*, vertex indices refer to
+        the full mesh's DMPlex vertex stratum, with its start subtracted.
     """
     top = fdrake_mesh_topology.topology
 
@@ -101,16 +108,12 @@ def _get_firedrake_nodal_info(fdrake_mesh_topology, cells_to_use=None):
     f_start, f_end = top_dm.getHeightStratum(1)
     v_start, v_end = top_dm.getDepthStratum(0)
 
-    # FIXME : not sure how to get around the private accesses
-    # Maps dmplex vert id -> firedrake vert index
-    vert_id_dmp_to_fd = top._vertex_numbering.getOffset
-
     # We will fill in the values of vertex indices as we go
     if cells_to_use is None:
         num_cells = top.num_cells()
     else:
         num_cells = np.size(cells_to_use)
-    from pyop2.datatypes import IntType
+    from firedrake.utils import IntType
     vertex_indices = -np.ones((num_cells, top.ufl_cell().num_vertices),
                               dtype=IntType)
     # This will map fd cell ndx (or its new index as dictated by
@@ -135,8 +138,9 @@ def _get_firedrake_nodal_info(fdrake_mesh_topology, cells_to_use=None):
         # Store the vertex indices
         dmp_verts = closure_dmp_ids[np.logical_and(v_start <= closure_dmp_ids,
                                                    closure_dmp_ids < v_end)]
-        vertex_indices[fd_cell_ndx][:] = np.array([
-            vert_id_dmp_to_fd(dmp_vert) for dmp_vert in dmp_verts])
+        # Vertex numbering is internal to the imported mesh; use contiguous
+        # DMPlex vertex indices rather than Firedrake's storage numbering.
+        vertex_indices[fd_cell_ndx] = dmp_verts - v_start
 
         # Record this cell as touching the facet and remember its local
         # facet number (the index at which it appears)
@@ -185,8 +189,7 @@ def _get_firedrake_boundary_tags(fdrake_mesh, tag_induced_boundary=False):
     Return a tuple of bdy tags as requested in
     the construction of a :mod:`meshmode` :class:`Mesh`
 
-    The tags used are the markers in the mesh topology's exterior facets
-    (see :attr:`firedrake.mesh.MeshTopology.exterior_facets.unique_markers`)
+    The tags used are the markers on the mesh topology's exterior facets.
 
     :arg fdrake_mesh: A `firedrake.mesh.MeshTopology` or
         `firedrake.mesh.MeshGeometry`
@@ -199,11 +202,53 @@ def _get_firedrake_boundary_tags(fdrake_mesh, tag_induced_boundary=False):
     if tag_induced_boundary:
         bdy_tags.append(BTAG_INDUCED_BOUNDARY)
 
-    unique_markers = fdrake_mesh.topology.exterior_facets.unique_markers
-    if unique_markers is not None:
-        bdy_tags.extend(unique_markers)
+    dm = fdrake_mesh.topology.topology_dm
+    facets = dm.getStratumIS("exterior_facets", 1)
+    if facets:
+        f_start, f_end = dm.getHeightStratum(1)
+        facets = facets.indices
+        facets = facets[(f_start <= facets) & (facets < f_end)]
+        markers = _get_facet_markers(dm, facets)
+        if markers is not None:
+            bdy_tags.extend(np.unique(markers[markers >= 0]))
 
     return bdy_tags
+
+
+def _get_firedrake_facet_info(
+        top: MeshTopology,
+        kind: Literal["interior", "exterior"],
+) -> tuple[NDArray[np.integer], NDArray[np.integer], NDArray[np.integer]]:
+    """Return DMPlex facets, adjacent cells, and FIAT-local facet numbers.
+
+    PyOp3 facet iteration sets no longer carry the PyOp2 facet data. Recover
+    it from DMPlex, retaining the local ordering of Firedrake's cell closures.
+    """
+    from firedrake.utils import IntType
+
+    int_dtype: np.dtype[np.integer] = np.dtype(IntType)
+    dm = top.topology_dm
+    facet_is = dm.getStratumIS(f"{kind}_facets", 1)
+    facets = (np.empty(0, dtype=int_dtype) if not facet_is
+              else facet_is.indices)
+    # Firedrake completes facet labels onto their lower-dimensional closure.
+    f_start, f_end = dm.getHeightStratum(1)
+    facets = facets[(f_start <= facets) & (facets < f_end)]
+    arity = 2 if kind == "interior" else 1
+    cells = np.empty((len(facets), arity), dtype=int_dtype)
+    local_facets = np.empty_like(cells)
+    closures = top.cell_closure
+    for ifacet, facet in enumerate(facets):
+        support = dm.getSupport(facet)
+        assert len(support) == arity
+        for side, dm_cell in enumerate(support):
+            cell = top._cell_numbering.getOffset(dm_cell)
+            cells[ifacet, side] = cell
+            closure = closures[cell]
+            cell_facets = closure[(f_start <= closure) & (closure < f_end)]
+            local_facet, = np.flatnonzero(cell_facets == facet)
+            local_facets[ifacet, side] = local_facet
+    return facets, cells, local_facets
 
 
 def _get_facet_markers(dm, facets):
@@ -284,24 +329,22 @@ def _get_firedrake_facial_adjacency_groups(fdrake_mesh_topology,
     # {{{ build the FacialAdjacencyGroup for internal connectivity
 
     # Get the firedrake cells associated to each interior facet
-    int_facet_cell = top.interior_facets.facet_cell
+    _, int_facet_cell, int_fac_loc_nr = _get_firedrake_facet_info(top, "interior")
     # Get the firedrake local facet numbers and map them to the
     # meshmode local facet numbers
-    int_fac_loc_nr = top.interior_facets.local_facet_dat.data
     int_fac_loc_nr = \
         np.array([[fd_loc_fac_nr_to_mm[fac_nr] for fac_nr in fac_nrs]
-                  for fac_nrs in int_fac_loc_nr])
+                  for fac_nrs in int_fac_loc_nr], dtype=face_id_dtype).reshape(-1, 2)
     # elements neighbors element_faces neighbor_faces are as required
     # for a :class:`InteriorAdjacencyGroup`.
 
     int_elements = int_facet_cell.flatten()
-    int_neighbors = np.concatenate((int_facet_cell[:, 1], int_facet_cell[:, 0]))
+    int_neighbors = int_facet_cell[:, ::-1].flatten()
     int_element_faces = int_fac_loc_nr.flatten().astype(face_id_dtype)
-    int_neighbor_faces = np.concatenate((int_fac_loc_nr[:, 1],
-                                         int_fac_loc_nr[:, 0]))
+    int_neighbor_faces = int_fac_loc_nr[:, ::-1].flatten()
     int_neighbor_faces = int_neighbor_faces.astype(face_id_dtype)
     # If only using some of the cells
-    from pyop2.datatypes import IntType
+    from firedrake.utils import IntType
     if cells_to_use is not None:
         to_keep = np.isin(int_elements, cells_to_use)
         cells_to_use_inv = dict(zip(cells_to_use,
@@ -311,7 +354,7 @@ def _get_firedrake_facial_adjacency_groups(fdrake_mesh_topology,
 
         # Keep the cells that we are using and change old cell index
         # to new cell index
-        int_elements = np.vectorize(cells_to_use_inv.__getitem__)(
+        int_elements = np.vectorize(cells_to_use_inv.__getitem__, otypes=[IntType])(
             int_elements[to_keep])
         int_element_faces = int_element_faces[to_keep]
         int_neighbors = int_neighbors[to_keep]
@@ -354,20 +397,22 @@ def _get_firedrake_facial_adjacency_groups(fdrake_mesh_topology,
     exterior_grps = []
 
     # We can get the elements directly from exterior facets
-    ext_elements = top.exterior_facets.facet_cell.flatten()
+    ext_facets, ext_facet_cell, ext_fac_loc_nr = (
+        _get_firedrake_facet_info(top, "exterior"))
+    ext_elements = ext_facet_cell.flatten()
 
     ext_element_faces = np.array([fd_loc_fac_nr_to_mm[fac_nr] for fac_nr in
-                                  top.exterior_facets.local_facet_dat.data],
+                                  ext_fac_loc_nr.flatten()],
                                   dtype=face_id_dtype)
     # If only using some of the cells, throw away unused cells and
     # move to new cell index
 
     ext_facet_markers = _get_facet_markers(
-            top.topology_dm, top.exterior_facets.facets)
+            top.topology_dm, ext_facets)
 
     if cells_to_use is not None:
         to_keep = np.isin(ext_elements, cells_to_use)
-        ext_elements = np.vectorize(cells_to_use_inv.__getitem__)(
+        ext_elements = np.vectorize(cells_to_use_inv.__getitem__, otypes=[IntType])(
             ext_elements[to_keep])
         ext_element_faces = ext_element_faces[to_keep]
         if ext_facet_markers is not None:
@@ -378,7 +423,7 @@ def _get_firedrake_facial_adjacency_groups(fdrake_mesh_topology,
     ext_bdry_indices = np.full(ext_elements.shape, -1)
     if ext_facet_markers is not None:
         for ifac, marker in enumerate(ext_facet_markers):
-            ext_bdry_indices[ifac] = boundary_tag_to_index[marker]
+            ext_bdry_indices[ifac] = boundary_tag_to_index.get(marker, -1)
 
     for ibdry in range(len(bdy_tags)):
         indices, = np.where(ext_bdry_indices == ibdry)
@@ -481,7 +526,7 @@ def _get_firedrake_orientations(fdrake_mesh, unflipped_group, vertices,
         #
         # Unfortunately, *init_cell_orientations* is currently only implemented
         # in 3D, so we can't use this in the 1/2 case.
-        orient = fdrake_mesh.cell_orientations().dat.data
+        orient = fdrake_mesh.cell_orientations().dat.data_ro.copy()
         if cells_to_use is not None:
             orient = orient[cells_to_use]
         r"""
@@ -641,10 +686,8 @@ build_connection_from_firedrake`.
         cell_node_list = coords.function_space().cell_node_list
         if cells_to_use is not None:
             cell_node_list = cell_node_list[cells_to_use]
-        nodes = np.real(coords.dat.data[cell_node_list])
-        # Add extra dim in 1D for shape (nelements, nunit_nodes, dim)
-        if tdim == 1:
-            nodes = np.reshape(nodes, (*nodes.shape, 1))
+        coord_data = coords.dat.as_array("ro", block_shape=(gdim,))
+        nodes = np.real(coord_data[cell_node_list])
         # Transpose nodes to have shape (dim, nelements, nunit_nodes)
         nodes = np.transpose(nodes, (2, 0, 1))
 
@@ -781,19 +824,6 @@ build_connection_from_firedrake`.
 
 # {{{ Mesh exporting to firedrake
 
-class _PyOp2CommDuplicator:
-    def __init__(self, comm):
-        self._non_pyop2_comm = comm
-
-    def __enter__(self):
-        from pyop2.mpi import dup_comm
-        self._comm = dup_comm(self._non_pyop2_comm)
-        return self._comm
-
-    def __exit__(self, exc_type, exc_val, exc_tb):
-        from pyop2.mpi import decref
-        decref(self._comm)
-
 
 def export_mesh_to_firedrake(mesh, group_nr=None, comm=None):
     r"""
@@ -880,12 +910,11 @@ def export_mesh_to_firedrake(mesh, group_nr=None, comm=None):
         # FIXME : not sure how to get around the private accesses
 
         if comm is None:
-            from pyop2.mpi import COMM_WORLD
-            comm = COMM_WORLD
+            from mpi4py import MPI
+            comm = MPI.COMM_WORLD
 
         import firedrake.mesh as fd_mesh
-        with _PyOp2CommDuplicator(comm) as comm:
-            plex = fd_mesh.plex_from_cell_list(group.dim, cells, coords, comm)
+        plex = fd_mesh.plex_from_cell_list(group.dim, cells, coords, comm)
 
         # Nb : One might be tempted to pass reorder=False and thereby save some
         #      hassle in exchange for forcing firedrake to have slightly
@@ -893,7 +922,7 @@ def export_mesh_to_firedrake(mesh, group_nr=None, comm=None):
         #      the cells from being reordered, and does not prevent the
         #      vertices from being (locally) reordered on each cell...
         #      the tl;dr is we don't actually save any hassle
-        top = fd_mesh.Mesh(plex, dim=mesh.ambient_dim)  # mesh topology
+        top = fd_mesh.Mesh(plex, dim=mesh.ambient_dim, comm=comm)
 
     # Get new element ordering:
     with ProcessLogger(logger, "Determining permutations applied"
@@ -982,8 +1011,8 @@ def export_mesh_to_firedrake(mesh, group_nr=None, comm=None):
     with ProcessLogger(logger, "resampling mesh coordinates to "
                        "firedrake unit nodes"):
         reordered_cell_node_list = coords_fspace.cell_node_list[cell_index_mm2fd]
-        coords.dat.data[reordered_cell_node_list, :] = \
-            resampled_group_nodes.transpose((1, 2, 0))
+        coords.dat.as_array("rw", block_shape=(mesh.ambient_dim,))[
+            reordered_cell_node_list, :] = resampled_group_nodes.transpose((1, 2, 0))
 
     return fd_mesh.Mesh(coords), cell_index_mm2fd, perm2cells
 
