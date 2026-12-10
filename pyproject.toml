@@ -94,15 +94,15 @@ extend-ignore = [
     "tab-after-comma",
     "no-space-after-block-comment",
     "module-import-not-at-top-of-file",
-    "invalid-function-name",
-    "invalid-argument-name",
+    "non-lowercase-function-name",
+    "non-lowercase-parameter-name",
     "non-lowercase-variable-in-function",
-    "error-suffix-on-exception-name",
-    "f-string",
+    "exception-class-without-error-suffix",
+    "str-format",
     "non-empty-init-module",
     "type-check-without-type-error",
     "collapsible-if",
-    "pytest-parameter-with-default-argument",
+    "pytest-parameter-with-default-value",
 ]
 
 [tool.ruff.lint.flake8-quotes]
@@ -133,8 +133,8 @@ required-imports = ["from __future__ import annotations"]
 
 [tool.ruff.lint.per-file-ignores]
 "examples/*.py" = ["missing-required-import"]
-"doc/conf.py" = ["missing-required-import", "exec-builtin"]
-"test/test_*.py" = ["exec-builtin"]
+"doc/conf.py" = ["missing-required-import", "exec"]
+"test/test_*.py" = ["exec"]
 
 [tool.pytest.ini_options]
 markers = [
