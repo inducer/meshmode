@@ -299,7 +299,7 @@ def write_vertex_vtk_file(
         else:
             raise FileExistsError(f"output file '{file_name}' already exists")
 
-    with open(file_name, "w") as outf:
+    with open(file_name, "w", encoding="utf-8") as outf:
         AppendedDataXMLGenerator(compressor)(grid).write(outf)
 
 # }}}

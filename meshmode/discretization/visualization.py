@@ -911,7 +911,7 @@ class Visualizer:
 
         # }}}
 
-        with open(file_name, "w") as outf:
+        with open(file_name, "w", encoding="utf-8") as outf:
             generator = AppendedDataXMLGenerator(
                     compressor=compressor,
                     vtk_file_version=connectivity.version)
@@ -927,7 +927,7 @@ class Visualizer:
                 parfile_relnames = [
                     os.path.relpath(pn, start=os.path.dirname(par_manifest_filename))
                     for pn in par_file_names]
-                with open(par_manifest_filename, "w") as outf:
+                with open(par_manifest_filename, "w", encoding="utf-8") as outf:
                     generator = ParallelXMLGenerator(parfile_relnames)
                     generator(grid).write(outf)
 
@@ -1170,7 +1170,7 @@ class Visualizer:
         dataset_options = dataset_defaults
 
         if "comm" in h5_file_options \
-                or h5_file_options.get("driver", None) == "mpio":
+                or h5_file_options.get("driver") == "mpio":
             raise NotImplementedError("distributed memory visualization")
 
         import os
@@ -1497,7 +1497,7 @@ def write_nodal_adjacency_vtk_file(file_name, mesh,
         else:
             raise FileExistsError(f"output file '{file_name}' already exists")
 
-    with open(file_name, "w") as outf:
+    with open(file_name, "w", encoding="utf-8") as outf:
         AppendedDataXMLGenerator(compressor)(grid).write(outf)
 
 # }}}

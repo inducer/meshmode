@@ -818,7 +818,7 @@ def test_lookup_tree(visualize=False):
             print(igrp, iel)
 
     if visualize:
-        with open("tree.dat", "w") as outf:
+        with open("tree.dat", "w", encoding="utf-8") as outf:
             tree.visualize(outf)
 
 # }}}
@@ -1190,7 +1190,7 @@ def test_quad_mesh_3d(mesh_name, order=3, visualize=False):
             """,
             ["ball-radius-1.step"])
 
-        with open("ball-quad.geo", "w") as f:
+        with open("ball-quad.geo", "w", encoding="utf-8") as f:
             f.write(script.source)
 
     elif mesh_name == "cube":
