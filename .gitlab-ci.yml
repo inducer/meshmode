@@ -55,6 +55,7 @@ Python 3 POCL Firedrake:
   - "strong-beer"
   image: "firedrakeproject/firedrake-vanilla-default:dev-main"
   script:
+  - python3 -m venv --system-site-packages /root/myvenv
   - . .ci/install-for-firedrake.sh
   - cd test
   - python -m pytest --tb=native --junitxml=pytest.xml -rxsw test_firedrake_interop.py
@@ -67,6 +68,7 @@ Python 3 POCL Firedrake Examples:
   - "strong-beer"
   image: "firedrakeproject/firedrake-vanilla-default:dev-main"
   script:
+  - python3 -m venv --system-site-packages /root/myvenv
   - . .ci/install-for-firedrake.sh
   - . ./.ci/run_firedrake_examples.sh
   artifacts:
