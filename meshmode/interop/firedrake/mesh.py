@@ -590,8 +590,8 @@ def import_firedrake_mesh(fdrake_mesh, cells_to_use=None,
                 assert len(dof_list) > 0
 
     :arg cells_to_use: *cells_to_use* is primarily intended for use
-        internally by :func:`~meshmode.interop.firedrake.connection.\
-build_connection_from_firedrake`.
+        internally by
+        :func:`~meshmode.interop.firedrake.connection.build_connection_from_firedrake`.
         *cells_to_use* must be either
 
         1. *None*, in which case this argument is ignored, or
