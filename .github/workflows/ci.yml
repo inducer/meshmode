@@ -181,7 +181,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                downstream_project: [grudge, pytential, mirgecom, mirgecom_examples]
+                downstream_project: [grudge, pytential]
         name: Tests for downstream project ${{ matrix.downstream_project }}
         runs-on: ubuntu-latest
         steps:

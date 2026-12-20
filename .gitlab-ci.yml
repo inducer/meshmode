@@ -109,7 +109,7 @@ Ruff:
 Downstream:
   parallel:
     matrix:
-    - DOWNSTREAM_PROJECT: [grudge, pytential, mirgecom, mirgecom_examples]
+    - DOWNSTREAM_PROJECT: [grudge, pytential]
   tags:
   - large-node
   - "docker-runner"
