@@ -353,7 +353,7 @@ class ModepyElementGroup(MeshElementGroup):
     @property
     @override
     def nvertices(self) -> int:
-        return self.shape.nvertices     # pylint: disable=no-member
+        return self.shape.nvertices
 
     @property
     @memoize_method
@@ -390,7 +390,6 @@ class ModepyElementGroup(MeshElementGroup):
 
         assert dim is not None
 
-        # pylint: disable=abstract-class-instantiated
         shape = cls.shape_cls(dim)
         space = mp.space_for_shape(shape, order)
 
@@ -409,7 +408,7 @@ class ModepyElementGroup(MeshElementGroup):
                    space=space)
 
     @_classproperty
-    def _modepy_shape_cls(cls) -> type[mp.Shape]:  # ruff:ignore[instance-method-receiver-not-named-self]  # pylint: disable=no-self-argument
+    def _modepy_shape_cls(cls) -> type[mp.Shape]:  # ruff:ignore[instance-method-receiver-not-named-self]
         return cls.shape_cls
 
     @property

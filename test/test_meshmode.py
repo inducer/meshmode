@@ -736,11 +736,10 @@ def test_sanity_qhull_nd(actx_factory: ArrayContextFactory, dim, order):
     actx = actx_factory()
     rng = np.random.default_rng(seed=42)
 
-    from scipy.spatial import Delaunay  # pylint: disable=no-name-in-module
+    from scipy.spatial import Delaunay
     verts = rng.random(size=(1000, dim))
     dtri = Delaunay(verts)
 
-    # pylint: disable=no-member
     from meshmode.mesh.io import from_vertices_and_simplices
     mesh = from_vertices_and_simplices(dtri.points.T, dtri.simplices,
             fix_orientation=True)
@@ -958,7 +957,7 @@ def test_mesh_multiple_groups(
     mesh = split_mesh_groups(mesh, element_flags)
     assert isinstance(mesh, Mesh)
 
-    assert len(mesh.groups) == 2            # pylint: disable=no-member
+    assert len(mesh.groups) == 2
     assert mesh.facial_adjacency_groups
     assert mesh.nodal_adjacency
 
@@ -978,7 +977,7 @@ def test_mesh_multiple_groups(
     def grp_factory(mesh_el_group: MeshElementGroup):
         index = None
 
-        for i, meg in enumerate(mesh.groups):  # pylint: disable=no-member
+        for i, meg in enumerate(mesh.groups):
             if meg is mesh_el_group:
                 index = i
 

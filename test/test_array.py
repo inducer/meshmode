@@ -86,7 +86,6 @@ def _get_test_containers(actx, ambient_dim=2):
     discr = Discretization(actx, mesh, default_simplex_group_factory(ambient_dim, 3))
     x = actx.thaw(discr.nodes()[0])
 
-    # pylint: disable=unexpected-keyword-arg, no-value-for-parameter
     dataclass_of_dofs = MyContainer(
             name="container",
             mass=x,

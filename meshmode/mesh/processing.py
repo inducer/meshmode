@@ -636,7 +636,7 @@ def find_volume_mesh_element_group_orientation(
         [MultiVector(vec) for vec in spanning_object_array])
 
     from operator import xor
-    outer_prod = -reduce(xor, mvs)      # pylint: disable=invalid-unary-operand-type
+    outer_prod = -reduce(xor, mvs)
 
     if grp.dim == 1:
         # FIXME: This is a little weird.
