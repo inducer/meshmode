@@ -7,6 +7,7 @@ dependencies:
 - python=3
 - git
 - libhwloc=2
+- pip
 - numpy
 # 3.1 needed for SVM functionality
 - pocl>=3.1
@@ -31,7 +32,5 @@ dependencies:
 # for xdmf/hdf5 visualizer
 - h5py=*=mpi_openmpi*
 
-# Only needed to make pylint succeed
+# for type checking
 - matplotlib-base
-
-- pip

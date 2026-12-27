@@ -46,7 +46,6 @@ doc = [
     "sphinx-copybutton",
 ]
 test = [
-    "pylint",
     "pytest",
     "ruff",
 ]
