@@ -188,7 +188,7 @@ class AffineMap:
         else:
             inv_matrix = None
             if self.offset is not None:
-                inv_offset = -self.offset  # pylint: disable=E1130
+                inv_offset = -self.offset
             else:
                 inv_offset = None
         return AffineMap(inv_matrix, inv_offset)

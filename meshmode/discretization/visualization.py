@@ -640,7 +640,6 @@ class Visualizer:
     # {{{ mayavi
 
     def show_scalar_in_mayavi(self, field, **kwargs):
-        # pylint: disable=import-error
         from mayavi import mlab
 
         do_show = kwargs.pop("do_show", True)
@@ -1427,9 +1426,8 @@ def draw_curve(discr):
     mesh = discr.mesh
 
     import matplotlib.pyplot as plt
-    plt.plot(mesh.vertices[0], mesh.vertices[1], "o")
 
-    # pylint: disable=no-member
+    plt.plot(mesh.vertices[0], mesh.vertices[1], "o")
     color = plt.cm.rainbow(np.linspace(0, 1, len(discr.groups)))
 
     for igrp, _ in enumerate(discr.groups):
