@@ -2,6 +2,14 @@
     "files": {
         "./examples/from_firedrake.py": [
             {
+                "code": "reportReturnType",
+                "range": {
+                    "startColumn": 36,
+                    "endColumn": 39,
+                    "lineCount": 1
+                }
+            },
+            {
                 "code": "reportUnusedImport",
                 "range": {
                     "startColumn": 15,
@@ -23618,6 +23626,22 @@
                 "range": {
                     "startColumn": 12,
                     "endColumn": 25,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnknownMemberType",
+                "range": {
+                    "startColumn": 12,
+                    "endColumn": 28,
+                    "lineCount": 1
+                }
+            },
+            {
+                "code": "reportUnknownMemberType",
+                "range": {
+                    "startColumn": 4,
+                    "endColumn": 17,
                     "lineCount": 1
                 }
             }
