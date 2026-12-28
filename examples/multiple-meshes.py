@@ -15,10 +15,15 @@ def main():
 
     mesh = merge_disjoint_meshes((mesh1, mesh2))
 
+    try:
+        import matplotlib.pyplot as pt
+    except ImportError:
+        print("[WARN] This example requires 'matplotlib' for plotting.")
+        return
+
     from meshmode.mesh.visualization import draw_2d_mesh
     draw_2d_mesh(mesh, set_bounding_box=True)
 
-    import matplotlib.pyplot as pt
     if sys.stdin.isatty():
         pt.show()
     else:
